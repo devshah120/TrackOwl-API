@@ -46,6 +46,7 @@ router.get('/options', protect, (req, res) => {
       { value: 'route_deviation', label: 'Route deviation' },
       { value: 'driver_report', label: 'Reported by driver' },
       { value: 'offline', label: 'Device offline' },
+      { value: 'device_health', label: 'Tracker stuck' },
       { value: 'compliance', label: 'Document expiry' }
     ]
   });

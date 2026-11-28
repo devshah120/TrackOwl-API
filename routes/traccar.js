@@ -5,6 +5,7 @@ import Position from '../models/Position.js';
 import { isValidImei } from '../services/deviceRegistration.js';
 import { assessFix } from '../services/positionQuality.js';
 import { evaluateFix } from '../services/gpsAlerts.js';
+import { noteDuplicate, noteFreshPacket } from '../services/stuckTracker.js';
 
 const router = express.Router();
 
@@ -107,8 +108,14 @@ router.post('/forward', async (req, res) => {
     });
     if (duplicate) {
       await Device.updateOne({ _id: trackedDevice._id }, { $inc: { 'ingestStats.duplicates': 1 } });
+      // A long unbroken run of these is a unit stuck on one batch; this
+      // detects it and repairs it. Not awaited — it may call Traccar.
+      noteDuplicate(trackedDevice._id);
       return res.status(200).json({ success: true, duplicate: true });
     }
+
+    // Anything new means the unit is not stuck.
+    noteFreshPacket(before);
 
     // The quality check compares against the nearest earlier good fix, not the
     // live one, so an out-of-order packet is judged against its own neighbour.

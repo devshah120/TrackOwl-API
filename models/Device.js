@@ -149,6 +149,16 @@ const deviceSchema = new mongoose.Schema({
     lastRejectReason: { type: String, default: '' },
     lastRejectAt: Date
   },
+  // Set while the unit keeps resending records already stored (a stuck queue)
+  // — see services/stuckTracker.js. `duplicates` and `since` measure the run;
+  // `step` is the repair step last taken (1 deleterecords, 2 cpureset, 3 gave
+  // up) and `stepAt` when. Cleared by the first new packet.
+  stuck: {
+    duplicates: Number,
+    since: Date,
+    step: Number,
+    stepAt: Date
+  },
   // Cross-fix memory for the alert engine (services/gpsAlerts.js): when idling
   // began, which geofences the vehicle is inside and since when.
   alertState: {

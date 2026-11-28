@@ -58,3 +58,12 @@ export const createDevice = ({ name, uniqueId }) =>
 
 export const deleteDevice = (traccarId) =>
   request(`/api/devices/${traccarId}`, { method: 'DELETE' });
+
+// Send a free-text command to a unit (Teltonika: `deleterecords`, `cpureset`,
+// `getgps`…). Traccar answers 200 when the unit is connected and the command
+// went out, 202 when it is queued for the unit's next connection.
+export const sendCustomCommand = (traccarId, data) =>
+  request('/api/commands/send', {
+    method: 'POST',
+    body: JSON.stringify({ deviceId: traccarId, type: 'custom', attributes: { data } })
+  });
