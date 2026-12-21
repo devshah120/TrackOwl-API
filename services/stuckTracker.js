@@ -94,11 +94,17 @@ export const noteDuplicate = async (deviceId) => {
     else if (now - lastStepAt >= RETRY_AFTER_GIVE_UP_MS) nextStep = 1;
     else return;
 
+    const command = commands[nextStep - 1];
+    const willCommand = Boolean(command && canCommand);
+
     // Claim the step atomically: a stuck unit sends its whole batch at once,
     // and only one of those packets may act.
     const claimed = await Device.updateOne(
       { _id: device._id, 'stuck.step': stuck.step ?? null, 'stuck.stepAt': stuck.stepAt ?? null },
-      { $set: { 'stuck.step': nextStep, 'stuck.stepAt': now } }
+      // `attention` tells the UI nothing more is being tried. A unit with no
+      // repair commands (a phone) reaches that on step 1, so `step` alone
+      // cannot say it.
+      { $set: { 'stuck.step': nextStep, 'stuck.stepAt': now, 'stuck.attention': !willCommand } }
     );
     if (claimed.modifiedCount !== 1) return;
 
@@ -119,8 +125,7 @@ export const noteDuplicate = async (deviceId) => {
       });
     }
 
-    const command = commands[nextStep - 1];
-    if (command && canCommand) {
+    if (willCommand) {
       try {
         await sendCustomCommand(device.traccarId, command);
         console.warn(`[stuck-tracker] ${device.uniqueId} stuck — sent "${command}" (step ${nextStep})`);
@@ -136,7 +141,9 @@ export const noteDuplicate = async (deviceId) => {
       severity: 'critical',
       title: 'Tracker needs attention',
       message: `${subject} is still resending old data${canCommand && commands.length ? ' after an automatic reset' : ''}. ` +
-        'Check it in person: give it a clear view of the sky, check its power, and update its firmware.',
+        (device.deviceType === 'phone'
+          ? 'Open the tracking app on the phone, check that location is switched on and allowed for the app, and restart it.'
+          : 'Check it in person: give it a clear view of the sky, check its power, and update its firmware.'),
       dedupeKey: `stuck-giveup:${device._id}:${new Date(stuck.since).getTime()}`
     });
   } catch (error) {

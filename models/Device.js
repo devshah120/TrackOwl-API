@@ -152,12 +152,15 @@ const deviceSchema = new mongoose.Schema({
   // Set while the unit keeps resending records already stored (a stuck queue)
   // — see services/stuckTracker.js. `duplicates` and `since` measure the run;
   // `step` is the repair step last taken (1 deleterecords, 2 cpureset, 3 gave
-  // up) and `stepAt` when. Cleared by the first new packet.
+  // up) and `stepAt` when. `attention` is set once automatic repair is out of
+  // steps — at once for a unit that takes no commands (a phone), so the UI can
+  // say "needs attention" instead of "fixing". Cleared by the first new packet.
   stuck: {
     duplicates: Number,
     since: Date,
     step: Number,
-    stepAt: Date
+    stepAt: Date,
+    attention: Boolean
   },
   // Cross-fix memory for the alert engine (services/gpsAlerts.js): when idling
   // began, which geofences the vehicle is inside and since when.
