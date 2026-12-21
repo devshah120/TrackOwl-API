@@ -172,11 +172,23 @@ const deviceSchema = new mongoose.Schema({
 });
 
 // A device is considered online if it reported within the last 2 minutes.
+const ONLINE_WINDOW_MS = 2 * 60 * 1000;
+
+// "Moving" is a claim about now, so it needs a recent fix, not just a recent
+// packet. lastSeenAt moves on every packet — including the duplicates a stuck
+// unit resends (services/stuckTracker.js) — while lastPosition only moves on a
+// new fix. Without this check a unit replaying a three-week-old batch showed
+// as "moving at 16 km/h, seen 2s ago" at a place it left weeks before. Five
+// minutes leaves room for a Teltonika's batched uploads (default send period
+// 2 min) arriving late.
+const MOVING_FIX_MAX_AGE_MS = 5 * 60 * 1000;
+
 deviceSchema.virtual('status').get(function () {
   if (!this.lastSeenAt) return 'offline';
-  const staleMs = Date.now() - this.lastSeenAt.getTime();
-  if (staleMs > 2 * 60 * 1000) return 'offline';
-  if (this.lastPosition?.speed > 3) return 'moving';
+  const now = Date.now();
+  if (now - this.lastSeenAt.getTime() > ONLINE_WINDOW_MS) return 'offline';
+  const fixTime = this.lastPosition?.fixTime ? new Date(this.lastPosition.fixTime).getTime() : 0;
+  if (this.lastPosition?.speed > 3 && now - fixTime <= MOVING_FIX_MAX_AGE_MS) return 'moving';
   return 'idle';
 });
 
