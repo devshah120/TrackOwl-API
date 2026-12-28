@@ -137,7 +137,7 @@
 
     async function startMap(key) {
       try {
-        if (!key) throw new Error('GOOGLE_MAPS_BROWSER_KEY is not set on the server');
+        if (!key) throw new Error('GOOGLE_MAPS_API_KEY is not set on the server');
         await loadGoogleMaps(key);
         await Promise.all(['core', 'maps', 'marker'].map((lib) => google.maps.importLibrary(lib)));
         const el = document.getElementById('map');
