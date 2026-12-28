@@ -5,7 +5,6 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="robots" content="noindex, nofollow" />
   <title>Live tracking · TrackOwl</title>
-  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
   <style>
     :root {
       --bg:#f8fafc; --panel:#ffffff; --line:#e2e8f0; --text:#0f172a; --muted:#64748b;
@@ -35,7 +34,7 @@
     .dot.moving { background:var(--ok); box-shadow:0 0 0 4px rgba(34,197,94,.18); }
     .dot.idle { background:var(--idle); box-shadow:0 0 0 4px rgba(245,158,11,.18); }
 
-    #map { flex:1; background:#e9edf3; }
+    #map { flex:1; min-height:0; display:flex; background:#e9edf3; }
 
     footer {
       display:flex; flex-wrap:wrap; gap:12px; padding:14px 20px;
@@ -49,23 +48,21 @@
     .msg h1 { font-size:1.15rem; margin-bottom:8px; }
     .msg p { color:var(--muted); font-size:.9rem; }
 
-    .leaflet-container { background:#e9edf3; font-family:inherit; }
-    .leaflet-popup-content-wrapper { border-radius:10px; box-shadow:var(--shadow); }
-    .leaflet-popup-content { font-size:.85rem; }
-    .leaflet-control-zoom a { color:var(--text) !important; }
   </style>
 </head>
 <body>
   <div id="app"><div class="msg"><h1>Loading…</h1><p>Fetching the latest position.</p></div></div>
 
-  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
   <script>
     const token = location.pathname.split('/').filter(Boolean).pop();
     const app = document.getElementById('app');
-    let map, marker, trail;
+    let map, marker;
+    let mapFailed = false;
+    let trailLines = []; // one google.maps.Polyline per trail segment
+    let latest = null;   // last good API response, drawn as soon as the map is ready
     // A trail is a *sequence of segments*, not one line: a GPS jump (tunnel exit,
     // cold fix, cell-tower fallback) must break the trail, not be drawn as a
-    // straight bar across the city. L.polyline accepts an array of arrays for this.
+    // straight bar across the city. Hence several polylines rather than one.
     const MAX_HOP_KM = 3;
     let routeFetched = false; // fetch the trip route once, regardless of outcome
     let hasRoute = false;     // true only once a From→To route is actually on the map
@@ -95,14 +92,63 @@
           <div class="stat"><div class="k">Ignition</div><div class="v" id="ignition">—</div></div>
           <div class="stat"><div class="k">Last update</div><div class="v" id="seen">—</div></div>
         </footer>`;
-
-      map = L.map('map', { zoomControl: true }).setView([20.5937, 78.9629], 5);
-      L.tileLayer('https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png', {
-        attribution: '&copy; OpenStreetMap &copy; CARTO',
-        maxZoom: 19
-      }).addTo(map);
-      trail = L.polyline([], { color: '#2563eb', weight: 4, opacity: .55 }).addTo(map);
     };
+
+    // Same muted basemap as the app's own maps (GoogleFleetMap.jsx).
+    const MAP_OPTIONS = {
+      center: { lat: 22.9868, lng: 72.61 },
+      zoom: 6,
+      styles: [
+        { featureType: 'poi', elementType: 'labels', stylers: [{ visibility: 'off' }] },
+        { featureType: 'transit', elementType: 'labels', stylers: [{ visibility: 'off' }] },
+        { featureType: 'water', elementType: 'geometry', stylers: [{ color: '#e0f2fe' }] },
+        { featureType: 'landscape', elementType: 'geometry', stylers: [{ color: '#f8fafc' }] },
+      ],
+      disableDefaultUI: true,
+      zoomControl: true,
+      fullscreenControl: true,
+      clickableIcons: false,
+      gestureHandling: 'greedy',
+    };
+
+    // The map can fail on its own (no key, key not allowed on this domain, script
+    // blocked). Speed, ignition and last update still work, so only the map area
+    // is replaced rather than the whole page.
+    const mapFail = (reason) => {
+      console.error('[track] map unavailable:', reason);
+      map = null;
+      mapFailed = true;
+      const el = document.getElementById('map');
+      if (el) el.innerHTML = '<div class="msg"><h1>Map unavailable</h1><p>Live status is still updating below.</p></div>';
+    };
+
+    // Google calls this global when it rejects the key.
+    window.gm_authFailure = () => mapFail('Google rejected the key - check its allowed websites');
+
+    const loadGoogleMaps = (key) => new Promise((resolve, reject) => {
+      window.onGoogleMapsReady = resolve;
+      const script = document.createElement('script');
+      script.src = 'https://maps.googleapis.com/maps/api/js?' +
+        new URLSearchParams({ key, loading: 'async', callback: 'onGoogleMapsReady' });
+      script.async = true;
+      script.onerror = () => reject(new Error('Google Maps script did not load'));
+      document.head.appendChild(script);
+    });
+
+    async function startMap(key) {
+      try {
+        if (!key) throw new Error('GOOGLE_MAPS_BROWSER_KEY is not set on the server');
+        await loadGoogleMaps(key);
+        await Promise.all(['core', 'maps', 'marker'].map((lib) => google.maps.importLibrary(lib)));
+        const el = document.getElementById('map');
+        if (!el) return; // the link expired while the script was loading
+        if (!mapFailed) map = new google.maps.Map(el, MAP_OPTIONS);
+      } catch (err) {
+        mapFail(err.message);
+      }
+      drawVehicle();
+      drawRoute(); // names the From→To in the header even when there is no map
+    }
 
     // Great-circle distance in km between two [lat,lng] pairs.
     const hopKm = (a, b) => {
@@ -140,46 +186,112 @@
       return Math.round(s / 3600) + 'h ago';
     };
 
-    // Same marker style as the app's own maps (FleetMap.jsx / FleetMapWidget.jsx):
-    // a status ring behind an upright 3D truck image, plus a heading arrow when moving.
-    const truckIcon = (status, course = 0) => {
+    // Same marker style as the app's own maps (GoogleFleetMap.jsx): a status ring
+    // behind an upright 3D truck image, plus a heading arrow when moving.
+    const MARKER_BOX = 64;
+    const truckHtml = (status, course = 0) => {
       const size = 46;
       const ring = STATUS_COLOR[status] || STATUS_COLOR.offline;
-      const box = size + 18;
-      return L.divIcon({
-        className: '',
-        iconSize: [box, box],
-        iconAnchor: [box / 2, box / 2],
-        popupAnchor: [0, -box / 2],
-        html: `
-          <div style="position:relative;width:${box}px;height:${box}px;">
-            <div style="
-              position:absolute;inset:7px;border-radius:50%;
-              background:${ring}1a;border:2px solid ${ring};
-              ${status === 'moving' ? `box-shadow:0 0 0 5px ${ring}26;` : ''}
-            "></div>
-            ${
-              status === 'moving'
-                ? `<div style="position:absolute;inset:0;transform:rotate(${course || 0}deg);">
-                     <div style="
-                       position:absolute;top:-2px;left:50%;margin-left:-5px;
-                       width:0;height:0;
-                       border-left:5px solid transparent;
-                       border-right:5px solid transparent;
-                       border-bottom:8px solid ${ring};
-                     "></div>
-                   </div>`
-                : ''
-            }
-            <img src="/truck-icon.png" alt="" style="
-              position:absolute;top:50%;left:50%;
-              width:${size * 0.86}px;height:auto;
-              transform:translate(-50%,-50%);
-              filter:drop-shadow(0 3px 5px rgba(15,23,42,.25))
-                     ${status === 'offline' ? ' grayscale(1) opacity(.6)' : ''};
-            "/>
-          </div>`,
+      return `
+        <div style="
+          position:absolute;inset:7px;border-radius:50%;
+          background:${ring}1a;border:2px solid ${ring};
+          ${status === 'moving' ? `box-shadow:0 0 0 5px ${ring}26;` : ''}
+        "></div>
+        ${
+          status === 'moving'
+            ? `<div style="position:absolute;inset:0;transform:rotate(${Number(course) || 0}deg);">
+                 <div style="
+                   position:absolute;top:-2px;left:50%;margin-left:-5px;
+                   width:0;height:0;
+                   border-left:5px solid transparent;
+                   border-right:5px solid transparent;
+                   border-bottom:8px solid ${ring};
+                 "></div>
+               </div>`
+            : ''
+        }
+        <img src="/truck-icon.png" alt="" style="
+          position:absolute;top:50%;left:50%;
+          width:${size * 0.86}px;height:auto;
+          transform:translate(-50%,-50%);
+          filter:drop-shadow(0 3px 5px rgba(15,23,42,.25))
+                 ${status === 'offline' ? ' grayscale(1) opacity(.6)' : ''};
+        "/>`;
+    };
+
+    // The truck is an HTML overlay rather than a google.maps.Marker: a marker
+    // icon is a single image, which cannot carry the status ring and arrow.
+    // Built in a function because OverlayView only exists once Google has loaded.
+    const createTruckMarker = () => {
+      const overlay = new google.maps.OverlayView();
+      const el = document.createElement('div');
+      el.style.cssText = `position:absolute;width:${MARKER_BOX}px;height:${MARKER_BOX}px;pointer-events:none;`;
+      let position = null;
+      let html = '';
+
+      overlay.onAdd = () => overlay.getPanes().overlayMouseTarget.appendChild(el);
+      overlay.onRemove = () => el.remove();
+      overlay.draw = () => {
+        const px = position && overlay.getProjection()?.fromLatLngToDivPixel(position);
+        if (!px) return;
+        el.style.left = `${px.x - MARKER_BOX / 2}px`;
+        el.style.top = `${px.y - MARKER_BOX / 2}px`;
+      };
+      overlay.update = (latlng, status, course) => {
+        position = new google.maps.LatLng(latlng);
+        const next = truckHtml(status, course);
+        // Rebuilding identical markup every 5s would make the truck flicker.
+        if (next !== html) { el.innerHTML = next; html = next; }
+        overlay.draw();
+      };
+      overlay.setMap(map);
+      return overlay;
+    };
+
+    // Draw one polyline per trail segment, reusing the ones already on the map.
+    const drawTrail = (points) => {
+      const segs = trailSegments(points);
+      segs.forEach((seg, i) => {
+        trailLines[i] ||= new google.maps.Polyline({
+          map, strokeColor: '#2563eb', strokeWeight: 4, strokeOpacity: .55, clickable: false, zIndex: 2
+        });
+        trailLines[i].setPath(seg.map(([lat, lng]) => ({ lat, lng })));
       });
+      trailLines.splice(segs.length).forEach((line) => line.setMap(null));
+    };
+
+    // Put the latest fix on the map. Called on every poll and once more when the
+    // map finishes loading, whichever comes second.
+    function drawVehicle() {
+      if (!map || !latest?.position) return;
+      const { device, position, trail } = latest;
+      const latlng = { lat: position.latitude, lng: position.longitude };
+      if (!marker) {
+        marker = createTruckMarker();
+        // If a From→To route is on screen, keep it framed rather than zooming to
+        // the vehicle — the client wants to see the whole journey.
+        if (!hasRoute) { map.setCenter(latlng); map.setZoom(15); }
+      }
+      marker.update(latlng, device.status, position.course);
+      drawTrail(trail || []);
+    }
+
+    // A From/To dot whose label opens on tap.
+    const endpointMarker = (place, label, fill, stroke) => {
+      const pin = new google.maps.Marker({
+        map,
+        position: { lat: place.lat, lng: place.lng },
+        title: `${label}: ${place.name || ''}`,
+        icon: {
+          path: google.maps.SymbolPath.CIRCLE, scale: 7,
+          fillColor: fill, fillOpacity: 1, strokeColor: stroke, strokeWeight: 2
+        }
+      });
+      const text = document.createElement('div');
+      text.textContent = `${label}: ${place.name || ''}`;
+      const info = new google.maps.InfoWindow({ content: text });
+      pin.addListener('click', () => info.open({ map, anchor: pin }));
     };
 
     let first = true;
@@ -198,24 +310,28 @@
       } catch { return; }
 
       const { origin, destination, routePolyline } = trip;
-      const line = (routePolyline && routePolyline.length)
-        ? routePolyline
-        : [[origin.lat, origin.lng], [destination.lat, destination.lng]];
-
-      L.polyline(line, { color: '#7c3aed', weight: 5, opacity: .55 }).addTo(map);
-      L.circleMarker([origin.lat, origin.lng], { radius: 7, color: '#16a34a', fillColor: '#22c55e', fillOpacity: 1, weight: 2 })
-        .addTo(map).bindPopup('From: ' + origin.name);
-      L.circleMarker([destination.lat, destination.lng], { radius: 7, color: '#dc2626', fillColor: '#ef4444', fillOpacity: 1, weight: 2 })
-        .addTo(map).bindPopup('To: ' + destination.name);
-      map.fitBounds(L.latLngBounds(line), { padding: [40, 40] });
-      hasRoute = true;
-
       const routeEl = document.getElementById('route');
       if (routeEl) {
         document.getElementById('routeFrom').textContent = shortPlace(origin.name);
         document.getElementById('routeTo').textContent = shortPlace(destination.name);
         routeEl.style.display = 'flex';
       }
+
+      if (!map) return;
+      const line = (routePolyline && routePolyline.length)
+        ? routePolyline
+        : [[origin.lat, origin.lng], [destination.lat, destination.lng]];
+
+      const path = line.map(([lat, lng]) => ({ lat, lng }));
+      new google.maps.Polyline({
+        map, path, strokeColor: '#7c3aed', strokeWeight: 5, strokeOpacity: .55, clickable: false, zIndex: 1
+      });
+      endpointMarker(origin, 'From', '#22c55e', '#16a34a');
+      endpointMarker(destination, 'To', '#ef4444', '#dc2626');
+      const bounds = new google.maps.LatLngBounds();
+      path.forEach((p) => bounds.extend(p));
+      map.fitBounds(bounds, 40);
+      hasRoute = true;
     }
 
     async function refresh() {
@@ -230,9 +346,10 @@
         return; // transient network blip; keep the last good frame on screen
       }
 
-      if (first) { shell(); first = false; drawRoute(); }
+      latest = data;
+      if (first) { shell(); first = false; startMap(data.mapsKey); }
 
-      const { device, position, trail: points } = data;
+      const { device, position } = data;
       document.getElementById('name').textContent = device.name;
       document.getElementById('status').textContent = device.status;
       document.getElementById('dot').className = 'dot ' + device.status;
@@ -247,18 +364,7 @@
       document.getElementById('speed').textContent = Math.round(position.speed || 0) + ' km/h';
       document.getElementById('ignition').textContent = position.ignition ? 'On' : 'Off';
 
-      const latlng = [position.latitude, position.longitude];
-      const icon = truckIcon(device.status, position.course);
-      if (!marker) {
-        marker = L.marker(latlng, { icon }).addTo(map);
-        // If a From→To route is on screen, keep it framed rather than zooming to
-        // the vehicle — the client wants to see the whole journey.
-        if (!hasRoute) map.setView(latlng, 15);
-      } else {
-        marker.setLatLng(latlng);
-        marker.setIcon(icon);
-      }
-      trail.setLatLngs(trailSegments(points || []));
+      drawVehicle();
     }
 
     refresh();

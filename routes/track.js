@@ -332,7 +332,11 @@ router.get('/public/:token', async (req, res) => {
       },
       position: device.lastPosition?.latitude ? device.lastPosition : null,
       trail: trail.reverse(),
-      expiresAt: record.expiresAt
+      expiresAt: record.expiresAt,
+      // The page draws a Google map, which needs a key in the browser. This is
+      // the website-restricted browser key, never GOOGLE_MAPS_API_KEY: that one
+      // pays for the /api/geo proxy and must stay on the server.
+      mapsKey: process.env.GOOGLE_MAPS_BROWSER_KEY || ''
     });
   } catch (error) {
     console.error('[track] public lookup failed:', error.message);
