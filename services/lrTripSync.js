@@ -4,6 +4,7 @@ import Customer from '../models/Customer.js';
 import Truck from '../models/Truck.js';
 import Driver from '../models/Driver.js';
 import Trip from '../models/Trip.js';
+import Device from '../models/Device.js';
 import { applyTotals } from './tripFinance.js';
 import { createWithTripNumber } from './tripNumber.js';
 import { validateVehicleAssignment, validateDriverAssignment } from './tripAssignment.js';
@@ -420,6 +421,41 @@ export const updateTripForLr = async (req, before, lr) => {
   } catch (error) {
     console.error('[lr-trip] update failed:', error.message);
     return { trip: null, warnings: ['The LR was saved, but its trip could not be updated to match.'] };
+  }
+};
+
+// Called after an LR is edited. Trip Routes follows a tracker, not a truck, so a
+// new truck on the LR has to move the map route to its own. Covers every LR with
+// a route, including those too old to have a trip. Returns warnings.
+export const moveRouteForLr = async (req, before, lr) => {
+  if (!lr.tripRoute || plate(before.truck) === plate(lr.truck)) return [];
+
+  try {
+    const owner = req.accountId;
+    const route = await Trip.findOne({ _id: lr.tripRoute, owner }).select('device status origin.name destination.name');
+    if (!route || route.status === 'cancelled' || String(route.device) === String(lr.device)) return [];
+    if (route.status !== 'planned') {
+      return ['This trip has already started on Trip Routes, so that page still shows the old truck.'];
+    }
+
+    const device = lr.device ? await Device.findOne({ _id: lr.device, owner }).select('_id') : null;
+    if (!device) return [`${lr.truck} has no GPS tracker, so Trip Routes still shows the old truck.`];
+
+    const previous = route.toObject();
+    route.device = device._id;
+    await route.save();
+    await auditUpdate(req, {
+      entity: 'trip',
+      before: previous,
+      after: route,
+      fields: { device: 1 },
+      label: `${route.origin.name} → ${route.destination.name}`,
+      summary: `Map route moved from ${before.truck} to ${lr.truck} with ${lrName(lr)}`
+    });
+    return [];
+  } catch (error) {
+    console.error('[lr-trip] route move failed:', error.message);
+    return ['The LR was saved, but Trip Routes still shows the old truck.'];
   }
 };
 

@@ -8,7 +8,7 @@ import { summarisePayments, statusFromPayments, SETTLED_WITHIN } from '../utils/
 import { streamPdf } from '../utils/pdf.js';
 import { drawLorryReceipt, drawTaxInvoice, drawGoodsDeclaration } from '../utils/documents.js';
 import { profileForDocuments } from '../utils/company.js';
-import { createTripForLr, updateTripForLr, cancelTripForLr } from '../services/lrTripSync.js';
+import { createTripForLr, updateTripForLr, cancelTripForLr, moveRouteForLr } from '../services/lrTripSync.js';
 
 const router = express.Router();
 
@@ -255,6 +255,7 @@ router.put('/:id', protect, requirePermission('billing', 'update'), async (req, 
     });
 
     const { trip, warnings } = await updateTripForLr(req, before, billingTrip);
+    warnings.push(...(await moveRouteForLr(req, before, billingTrip)));
 
     res.json({ success: true, billingTrip: withSummary(billingTrip), trip, warnings });
   } catch (error) {
