@@ -1,12 +1,10 @@
 import express from 'express';
-import TripOrder from '../models/TripOrder.js';
 import Invoice from '../models/Invoice.js';
-import Truck from '../models/Truck.js';
 import Notification from '../models/Notification.js';
 import { protect, requirePermission, isDriverSeat } from '../middleware/auth.js';
 import { hasPermission } from '../utils/permissions.js';
-import { ACTIVE_STATUSES } from '../utils/tripOrders.js';
 import { periodPnl, monthlyTrend, vehicleProfitability, tripProfitability, positions, cashFlow } from '../services/finance.js';
+import { tripOverview } from '../services/tripOverview.js';
 import { isOverdue, daysOverdue } from '../services/invoiceMath.js';
 import { efficiencyRanking } from '../services/fuelReports.js';
 
@@ -71,54 +69,14 @@ router.get('/dashboard', protect, guard(async (req, res) => {
   const inPlan = (module) => !req.subscription || req.subscription.modules?.includes(module);
   const canFinance = hasPermission(role, 'ledger', 'read') && inPlan('finance');
   const canBilling = hasPermission(role, 'billing', 'read') && inPlan('gst_invoicing');
-  const canTrips = hasPermission(role, 'trips', 'read') && inPlan('trip_management');
+  // The trip cards come from Trip Routes and open it, so they follow its access.
+  const canTrips = hasPermission(role, 'trips', 'read') && hasPermission(role, 'tracking', 'read') && inPlan('gps_tracking');
   const now = new Date();
   const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
   const out = { success: true, generatedAt: now };
 
-  const tripScope = { owner, ...(isDriverSeat(req) ? { driver: req.driverProfileId } : {}) };
-
   if (canTrips) {
-    const [byStatus, monthCount, delayed, recent, truckCount, busyTrucks] = await Promise.all([
-      TripOrder.aggregate([{ $match: tripScope }, { $group: { _id: '$status', n: { $sum: 1 } } }]),
-      TripOrder.countDocuments({ ...tripScope, tripDate: { $gte: monthStart }, status: { $ne: 'cancelled' } }),
-      // Delayed: still on the road past the expected arrival, or not yet
-      // dispatched past the planned pickup.
-      TripOrder.countDocuments({
-        ...tripScope,
-        $or: [
-          { status: { $in: ACTIVE_STATUSES }, destinationExpectedAt: { $ne: null, $lt: now } },
-          { status: { $in: ['planned', 'assigned', 'ready'] }, pickupPlannedAt: { $ne: null, $lt: now } }
-        ]
-      }),
-      TripOrder.find(tripScope)
-        .sort({ tripDate: -1, createdAt: -1 })
-        .limit(6)
-        .select('tripNumber tripDate status vehicleNumber driverName pickup.city destination.city totals destinationExpectedAt')
-        .lean(),
-      Truck.countDocuments({ owner, status: { $ne: 'Inactive' } }),
-      TripOrder.distinct('truck', { owner, status: { $in: ACTIVE_STATUSES }, truck: { $ne: null } })
-    ]);
-    const count = (statuses) => byStatus.filter((s) => statuses.includes(s._id)).reduce((n, s) => n + s.n, 0);
-    out.trips = {
-      thisMonth: monthCount,
-      active: count(ACTIVE_STATUSES),
-      status: {
-        planned: count(['draft', 'planned', 'assigned', 'ready']),
-        ongoing: count([...ACTIVE_STATUSES, 'delivered']),
-        completed: count(['completed', 'closed']),
-        awaitingSettlement: count(['completed', 'pending_settlement']),
-        delayed,
-        onHold: count(['on_hold']),
-        cancelled: count(['cancelled'])
-      },
-      recent
-    };
-    out.utilisation = {
-      vehicles: truckCount,
-      onTripNow: busyTrucks.length,
-      pct: truckCount ? Math.round((busyTrucks.length / truckCount) * 100) : 0
-    };
+    Object.assign(out, await tripOverview(owner, { now, driverId: isDriverSeat(req) ? req.driverProfileId : undefined }));
   }
 
   if (canFinance) {
