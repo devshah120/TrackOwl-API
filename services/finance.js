@@ -6,8 +6,10 @@ import RepairRequest from '../models/RepairRequest.js';
 import LedgerEntry from '../models/LedgerEntry.js';
 import VendorBill, { PAYABLE_ONLY_HEADS, EXPENSE_HEAD_LABELS } from '../models/VendorBill.js';
 import Invoice from '../models/Invoice.js';
+import BillingTrip from '../models/BillingTrip.js';
 import Truck from '../models/Truck.js';
 import { computeDriverAccount } from './tripSettlement.js';
+import { summarisePayments, SETTLED_WITHIN } from '../utils/lrPayments.js';
 
 // The Finance view: P&L, vehicle profitability, the monthly trend and the
 // receivables/payables position. Every figure is assembled from the records
@@ -298,16 +300,49 @@ export const tripProfitability = async (owner, from, to) => {
     .sort((a, b) => new Date(b.tripDate) - new Date(a.tripDate));
 };
 
+// What customers still owe on LRs.
+//
+// An LR on an issued invoice is left out: the invoice carries that debt, and
+// counting both would double it. A draft invoice is not owed yet, so its LRs
+// still count. LRs from before trips were linked to them are matched by LR
+// number and party together, since LR books restart their numbering.
+const lrReceivables = async (owner) => {
+  const [lrs, invoices] = await Promise.all([
+    BillingTrip.find({ owner, status: { $ne: 'Paid' } })
+      .select('lr partyName amount lrCharges gstRate status payment.advance payments.amount tripOrder')
+      .lean(),
+    Invoice.find({ owner, status: { $nin: ['draft', 'cancelled'] } })
+      .select('billTo.name lines.tripOrder lines.lrNumber')
+      .lean()
+  ]);
+
+  const key = (lrNumber, party) => `${lrNumber}|${party}`.toLowerCase();
+  const invoiced = new Set();
+  for (const invoice of invoices) {
+    for (const line of invoice.lines || []) {
+      if (line.tripOrder) invoiced.add(String(line.tripOrder));
+      if (line.lrNumber) invoiced.add(key(line.lrNumber, invoice.billTo?.name));
+    }
+  }
+
+  const due = lrs
+    .filter((lr) => !invoiced.has(String(lr.tripOrder)) && !(lr.lr && invoiced.has(key(lr.lr, lr.partyName))))
+    .map((lr) => summarisePayments(lr).balance)
+    .filter((balance) => balance > SETTLED_WITHIN);
+  return { balance: money(due.reduce((s, b) => s + b, 0)), lrs: due.length };
+};
+
 // Money owed both ways, as of now.
 export const positions = async (owner) => {
   const accountId = oid(owner);
   const today = new Date();
   today.setHours(0, 0, 0, 0);
-  const [recv, overdue, pay, payOverdue, trips] = await Promise.all([
+  const [recv, lrRecv, overdue, pay, payOverdue, trips] = await Promise.all([
     Invoice.aggregate([
       { $match: { owner: accountId, status: { $in: ['issued', 'partially_paid'] } } },
       { $group: { _id: null, balance: { $sum: '$totals.balance' }, count: { $sum: 1 } } }
     ]),
+    lrReceivables(owner),
     Invoice.aggregate([
       { $match: { owner: accountId, status: { $in: ['issued', 'partially_paid'] }, dueDate: { $lt: today }, 'totals.balance': { $gt: 0.5 } } },
       { $group: { _id: null, balance: { $sum: '$totals.balance' }, count: { $sum: 1 } } }
@@ -348,6 +383,9 @@ export const positions = async (owner) => {
 
   return {
     receivables: { balance: money(recv[0]?.balance), invoices: recv[0]?.count || 0 },
+    lrReceivables: lrRecv,
+    // Everything customers owe, on invoices and on LRs not yet invoiced.
+    pendingPayments: money((recv[0]?.balance || 0) + lrRecv.balance),
     overdueReceivables: { balance: money(overdue[0]?.balance), invoices: overdue[0]?.count || 0 },
     payables: { balance: money(pay[0]?.balance), bills: pay[0]?.count || 0 },
     overduePayables: { balance: money(payOverdue[0]?.balance), bills: payOverdue[0]?.count || 0 },
@@ -358,10 +396,19 @@ export const positions = async (owner) => {
 
 // Cash in and out for a period, by source. Kept separate from the P&L by
 // design (brief §8: "separate cash flow from accounting profit").
+//
+// LR receipts are the dated payments recorded on the LR. The advance typed on
+// the LR form is left out: it has no date, so it belongs to no period.
 export const cashFlow = async (owner, from, to) => {
   const accountId = oid(owner);
-  const [receipts, vendorPaid, ledger] = await Promise.all([
+  const [receipts, lrReceipts, vendorPaid, ledger] = await Promise.all([
     Invoice.aggregate([
+      { $match: { owner: accountId } },
+      { $unwind: '$payments' },
+      { $match: { 'payments.date': between(from, to) } },
+      { $group: { _id: null, amount: { $sum: '$payments.amount' } } }
+    ]),
+    BillingTrip.aggregate([
       { $match: { owner: accountId } },
       { $unwind: '$payments' },
       { $match: { 'payments.date': between(from, to) } },
@@ -378,9 +425,13 @@ export const cashFlow = async (owner, from, to) => {
       { $group: { _id: '$type', amount: { $sum: '$amount' } } }
     ])
   ]);
-  const inflow = { customerReceipts: money(receipts[0]?.amount), ledgerIncome: money(ledger.find((l) => l._id === 'income')?.amount) };
+  const inflow = {
+    customerReceipts: money(receipts[0]?.amount),
+    lrReceipts: money(lrReceipts[0]?.amount),
+    ledgerIncome: money(ledger.find((l) => l._id === 'income')?.amount)
+  };
   const outflow = { vendorPayments: money(vendorPaid[0]?.amount), ledgerExpenses: money(ledger.find((l) => l._id === 'expense')?.amount) };
-  const totalIn = money(inflow.customerReceipts + inflow.ledgerIncome);
+  const totalIn = money(inflow.customerReceipts + inflow.lrReceipts + inflow.ledgerIncome);
   const totalOut = money(outflow.vendorPayments + outflow.ledgerExpenses);
   return {
     inflow,
@@ -388,6 +439,6 @@ export const cashFlow = async (owner, from, to) => {
     totalIn,
     totalOut,
     net: money(totalIn - totalOut),
-    note: 'Record each receipt or payment in one place only — an invoice payment that is also typed into the Daily Ledger is counted twice here.'
+    note: 'Record each receipt or payment in one place only — the same money entered on two of the LR, the invoice and the Daily Ledger is counted twice here.'
   };
 };

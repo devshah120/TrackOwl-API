@@ -133,6 +133,8 @@ router.get('/dashboard', protect, guard(async (req, res) => {
       monthExpenses: Math.round((month.directCosts.total + month.overheads.total + month.financeCosts.total) * 100) / 100,
       monthNetProfit: month.netProfit,
       receivables: pos.receivables,
+      lrReceivables: pos.lrReceivables,
+      pendingPayments: pos.pendingPayments,
       overdueReceivables: pos.overdueReceivables,
       unbilledTrips: pos.unbilledTrips,
       trend,

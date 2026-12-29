@@ -1,4 +1,16 @@
 import mongoose from 'mongoose';
+import { RECEIPT_MODES } from './Invoice.js';
+
+// One payment received against the LR. Kept apart from `amount`, which is the
+// freight charged and must not change when money comes in.
+const paymentSchema = new mongoose.Schema({
+  date: { type: Date, required: true },
+  amount: { type: Number, required: true, min: 0.01 },
+  mode: { type: String, enum: RECEIPT_MODES, default: 'Cash' },
+  createdAt: { type: Date, default: Date.now },
+  createdBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+  createdByName: { type: String, trim: true, default: '' }
+});
 
 // A freight/billing record for a trip: party, LR/bill references, and payment
 // status. Distinct from Trip.js (route-planning, origin/destination/device) —
@@ -175,6 +187,10 @@ const billingTripSchema = new mongoose.Schema({
     _id: false
   },
 
+  // Received after the advance above. While there are any, `status` is worked
+  // out from them (utils/lrPayments.js).
+  payments: { type: [paymentSchema], default: [] },
+
   loadingDate: { type: Date },
   deliveryDate: { type: Date },
   documents: {
@@ -186,6 +202,12 @@ const billingTripSchema = new mongoose.Schema({
     default: () => ({ tax: false, lr: false, goods: false }),
     _id: false
   },
+
+  // The operational trip raised from this LR (services/lrTripSync.js).
+  // `autoTrip` marks the LRs that get one; those saved before it existed stay
+  // false, so editing an old LR never adds revenue to a past month.
+  autoTrip: { type: Boolean, default: false },
+  tripOrder: { type: mongoose.Schema.Types.ObjectId, ref: 'TripOrder', default: null },
 
   createdAt: { type: Date, default: Date.now }
 });

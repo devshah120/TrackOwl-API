@@ -2,10 +2,13 @@ import express from 'express';
 import BillingTrip from '../models/BillingTrip.js';
 import Notification from '../models/Notification.js';
 import { protect, requirePermission } from '../middleware/auth.js';
-import { auditCreate, auditUpdate, auditDelete } from '../utils/audit.js';
+import { auditCreate, auditUpdate, auditDelete, recordAudit } from '../utils/audit.js';
+import { RECEIPT_MODES } from '../models/Invoice.js';
+import { summarisePayments, statusFromPayments, SETTLED_WITHIN } from '../utils/lrPayments.js';
 import { streamPdf } from '../utils/pdf.js';
 import { drawLorryReceipt, drawTaxInvoice, drawGoodsDeclaration } from '../utils/documents.js';
 import { profileForDocuments } from '../utils/company.js';
+import { createTripForLr, updateTripForLr, cancelTripForLr } from '../services/lrTripSync.js';
 
 const router = express.Router();
 
@@ -140,11 +143,18 @@ const buildBillingFields = (body) => {
   return fields;
 };
 
+// An LR as the screens get it, with what is owed worked out here rather than in
+// the browser.
+const withSummary = (lr) => {
+  const plain = lr.toObject ? lr.toObject() : lr;
+  return { ...plain, paymentSummary: summarisePayments(plain) };
+};
+
 // GET /api/billing-trips — the caller's billing trips, newest first.
 router.get('/', protect, requirePermission('billing', 'read'), async (req, res) => {
   try {
     const billingTrips = await BillingTrip.find(ownedBy(req)).sort({ date: -1 });
-    res.json({ success: true, billingTrips });
+    res.json({ success: true, billingTrips: billingTrips.map(withSummary) });
   } catch (error) {
     res.status(500).json({ success: false, error: 'Failed to fetch billing trips' });
   }
@@ -156,7 +166,22 @@ router.get('/', protect, requirePermission('billing', 'read'), async (req, res) 
 const billingLabel = (t) =>
   t?.lr ? `LR ${t.lr}` : `${t?.partyName || 'Unknown party'} (${t?.truck || '—'})`;
 
-// POST /api/billing-trips — create a billing trip for the caller.
+// How payments were recorded before they had their own endpoint: the amount
+// received, sent as `amount`, which overwrote the freight. A browser tab left
+// open across the update still sends this.
+const isOldPaymentRequest = (fields) => Object.keys(fields).sort().join() === 'amount,status';
+
+const notifyPaid = (req, lr) =>
+  Notification.create({
+    owner: req.accountId,
+    type: 'event',
+    title: 'Trip Completed',
+    message: `Payment recorded for ${lr.partyName} (${lr.truck}) — ₹${summarisePayments(lr).total.toLocaleString('en-IN')}`,
+    vehicle: lr.truck
+  }).catch((err) => console.error('[billing] notification failed:', err.message));
+
+// POST /api/billing-trips — create a billing trip for the caller, and the
+// operational trip behind it when the plan includes Trip Management.
 router.post('/', protect, requirePermission('billing', 'create'), async (req, res) => {
   try {
     const fields = buildBillingFields(req.body || {});
@@ -164,7 +189,8 @@ router.post('/', protect, requirePermission('billing', 'create'), async (req, re
       return res.status(400).json({ success: false, error: 'Truck, party name, date, and amount are required' });
     }
 
-    const billingTrip = await BillingTrip.create({ ...fields, owner: req.accountId });
+    const autoTrip = !req.subscription || Boolean(req.subscription.modules?.includes('trip_management'));
+    const billingTrip = await BillingTrip.create({ ...fields, autoTrip, owner: req.accountId });
 
     Notification.create({
       owner: req.accountId,
@@ -180,21 +206,37 @@ router.post('/', protect, requirePermission('billing', 'create'), async (req, re
       label: billingLabel(billingTrip)
     });
 
-    res.status(201).json({ success: true, billingTrip });
+    const { trip, warnings } = autoTrip
+      ? await createTripForLr(req, billingTrip)
+      : { trip: null, warnings: [] };
+
+    res.status(201).json({ success: true, billingTrip: withSummary(billingTrip), trip, warnings });
   } catch (error) {
     console.error('[billing] create failed:', error.message);
     res.status(500).json({ success: false, error: 'Failed to create billing trip' });
   }
 });
 
-// PUT /api/billing-trips/:id — full update (edit modal + payment recording).
+// PUT /api/billing-trips/:id — edit the LR. Payments have their own endpoints below.
 router.put('/:id', protect, requirePermission('billing', 'update'), async (req, res) => {
   try {
     const fields = buildBillingFields(req.body || {});
+    if (isOldPaymentRequest(fields)) {
+      return res.status(409).json({
+        success: false,
+        error: 'This page is out of date. Refresh it, then record the payment again.'
+      });
+    }
     // The whole record, not just the status: this read is both the paid-transition
     // check and the "before" side of the audit diff.
     const before = await BillingTrip.findOne({ _id: req.params.id, ...ownedBy(req) });
     if (!before) return res.status(404).json({ success: false, error: 'Billing trip not found' });
+
+    // Recorded payments outrank the status picked on the form, and a changed
+    // freight can settle or reopen the LR.
+    if (before.payments.length) {
+      fields.status = statusFromPayments({ ...before.toObject(), ...fields });
+    }
 
     const billingTrip = await BillingTrip.findOneAndUpdate(
       { _id: req.params.id, ...ownedBy(req) },
@@ -202,15 +244,7 @@ router.put('/:id', protect, requirePermission('billing', 'update'), async (req, 
       { new: true, runValidators: true }
     );
 
-    if (fields.status === 'Paid' && before.status !== 'Paid') {
-      Notification.create({
-        owner: req.accountId,
-        type: 'event',
-        title: 'Trip Completed',
-        message: `Payment recorded for ${billingTrip.partyName} (${billingTrip.truck}) — ₹${billingTrip.amount.toLocaleString()}`,
-        vehicle: billingTrip.truck
-      }).catch((err) => console.error('[billing] notification failed:', err.message));
-    }
+    if (fields.status === 'Paid' && before.status !== 'Paid') notifyPaid(req, billingTrip);
 
     await auditUpdate(req, {
       entity: 'billing_trip',
@@ -220,9 +254,105 @@ router.put('/:id', protect, requirePermission('billing', 'update'), async (req, 
       label: billingLabel(billingTrip)
     });
 
-    res.json({ success: true, billingTrip });
+    const { trip, warnings } = await updateTripForLr(req, before, billingTrip);
+
+    res.json({ success: true, billingTrip: withSummary(billingTrip), trip, warnings });
   } catch (error) {
     res.status(500).json({ success: false, error: 'Failed to update billing trip' });
+  }
+});
+
+// POST /api/billing-trips/:id/payments — record money received. Never touches
+// the freight, so neither the printed documents nor the linked trip change.
+router.post('/:id/payments', protect, requirePermission('billing', 'update'), async (req, res) => {
+  try {
+    const lr = objectId(req.params.id) && (await BillingTrip.findOne({ _id: req.params.id, ...ownedBy(req) }));
+    if (!lr) return res.status(404).json({ success: false, error: 'LR not found' });
+
+    const body = req.body || {};
+    const amount = Math.round(num(body.amount) * 100) / 100;
+    if (!(amount > 0)) return res.status(400).json({ success: false, error: 'Enter an amount greater than zero' });
+
+    const date = body.date ? new Date(body.date) : new Date();
+    if (Number.isNaN(date.getTime())) return res.status(400).json({ success: false, error: 'Enter a valid payment date' });
+
+    const { balance } = summarisePayments(lr);
+    if (balance <= SETTLED_WITHIN) {
+      return res.status(409).json({ success: false, error: 'This LR is already fully paid' });
+    }
+    if (amount > balance + SETTLED_WITHIN) {
+      return res.status(400).json({ success: false, error: `₹${amount} is more than the ₹${balance} still due on this LR` });
+    }
+
+    // The same amount twice within two minutes is usually a double click.
+    const twin = lr.payments.find((p) => p.amount === amount && Date.now() - new Date(p.createdAt).getTime() < 2 * 60 * 1000);
+    if (twin && !body.confirmDuplicate) {
+      return res.status(409).json({
+        success: false,
+        duplicate: true,
+        error: `A payment of ₹${amount} was just recorded. Submit again only if this is a second payment.`
+      });
+    }
+
+    const previousStatus = lr.status;
+    lr.payments.push({
+      date,
+      amount,
+      mode: RECEIPT_MODES.includes(body.mode) ? body.mode : 'Cash',
+      createdBy: req.user._id,
+      createdByName: req.user.name || ''
+    });
+    lr.status = statusFromPayments(lr.toObject());
+    await lr.save();
+
+    const updated = withSummary(lr);
+    if (lr.status === 'Paid' && previousStatus !== 'Paid') notifyPaid(req, lr);
+
+    await recordAudit(req, {
+      entity: 'billing_trip',
+      entityId: lr._id,
+      entityLabel: billingLabel(lr),
+      action: 'update',
+      summary: `Payment of ₹${amount} received on ${billingLabel(lr)} — balance ₹${updated.paymentSummary.balance}`,
+      changes: [
+        { field: 'payments', label: 'Payment', from: null, to: amount },
+        { field: 'balance', label: 'Balance', from: balance, to: updated.paymentSummary.balance }
+      ]
+    });
+
+    res.status(201).json({ success: true, billingTrip: updated });
+  } catch (error) {
+    console.error('[billing] payment failed:', error.message);
+    res.status(500).json({ success: false, error: 'Failed to record payment' });
+  }
+});
+
+// DELETE /api/billing-trips/:id/payments/:paymentId — remove one entered by mistake.
+router.delete('/:id/payments/:paymentId', protect, requirePermission('billing', 'update'), async (req, res) => {
+  try {
+    const lr = objectId(req.params.id) && (await BillingTrip.findOne({ _id: req.params.id, ...ownedBy(req) }));
+    if (!lr) return res.status(404).json({ success: false, error: 'LR not found' });
+    const payment = lr.payments.id(req.params.paymentId);
+    if (!payment) return res.status(404).json({ success: false, error: 'Payment not found' });
+
+    const { amount } = payment;
+    payment.deleteOne();
+    lr.status = statusFromPayments(lr.toObject());
+    await lr.save();
+
+    await recordAudit(req, {
+      entity: 'billing_trip',
+      entityId: lr._id,
+      entityLabel: billingLabel(lr),
+      action: 'update',
+      summary: `Payment of ₹${amount} removed from ${billingLabel(lr)}`,
+      changes: [{ field: 'payments', label: 'Payment', from: amount, to: null }]
+    });
+
+    res.json({ success: true, billingTrip: withSummary(lr) });
+  } catch (error) {
+    console.error('[billing] payment delete failed:', error.message);
+    res.status(500).json({ success: false, error: 'Failed to remove payment' });
   }
 });
 
@@ -264,10 +394,25 @@ router.get('/:id/documents/:kind', protect, requirePermission('billing', 'read')
 });
 
 // DELETE /api/billing-trips/:id — remove one of the caller's billing trips.
+//
+// Refused while it has payments: they count in the cash flow, so deleting the LR
+// would quietly change past months. The check is part of the delete itself, so a
+// payment recorded at the same moment cannot be lost.
 router.delete('/:id', protect, requirePermission('billing', 'delete'), async (req, res) => {
   try {
-    const billingTrip = await BillingTrip.findOneAndDelete({ _id: req.params.id, ...ownedBy(req) });
-    if (!billingTrip) return res.status(404).json({ success: false, error: 'Billing trip not found' });
+    const billingTrip = await BillingTrip.findOneAndDelete({
+      _id: req.params.id,
+      ...ownedBy(req),
+      'payments.0': { $exists: false }
+    });
+    if (!billingTrip) {
+      const kept = await BillingTrip.findOne({ _id: req.params.id, ...ownedBy(req) });
+      if (!kept) return res.status(404).json({ success: false, error: 'Billing trip not found' });
+      return res.status(409).json({
+        success: false,
+        error: `${billingLabel(kept)} has payments recorded, so it cannot be deleted. Remove them first with the ₹ button, then delete it.`
+      });
+    }
 
     await auditDelete(req, {
       entity: 'billing_trip',
@@ -275,7 +420,9 @@ router.delete('/:id', protect, requirePermission('billing', 'delete'), async (re
       label: billingLabel(billingTrip)
     });
 
-    res.json({ success: true, message: 'Billing trip removed' });
+    const { trip, warnings } = await cancelTripForLr(req, billingTrip);
+
+    res.json({ success: true, message: 'Billing trip removed', trip, warnings });
   } catch (error) {
     res.status(500).json({ success: false, error: 'Failed to delete billing trip' });
   }

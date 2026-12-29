@@ -137,6 +137,9 @@ const revenueSchema = new mongoose.Schema({
   category: { type: String, enum: REVENUE_CATEGORIES, required: true },
   description: { type: String, trim: true, default: '' },
   amount: { type: Number, required: true, min: [0, 'Amount cannot be negative'] },
+  // Set on the lines written from the LR (services/lrTripSync.js), so an edit
+  // to the LR updates its own lines and never one typed on the trip.
+  lrKey: { type: String, enum: ['', 'freight', 'lr_charges', 'gst'], default: '' },
   createdAt: { type: Date, default: Date.now },
   createdBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null }
 });
@@ -451,7 +454,7 @@ const tripOrderSchema = new mongoose.Schema({
   // the tracking tab then reports tracking as unavailable rather than inventing
   // a position.
   route: { type: mongoose.Schema.Types.ObjectId, ref: 'Trip', default: null },
-  // The LR/invoice paperwork, when it has been raised for this trip.
+  // The LR/invoice paperwork this trip was raised from (services/lrTripSync.js).
   billingTrip: { type: mongoose.Schema.Types.ObjectId, ref: 'BillingTrip', default: null },
 
   notes: { type: String, trim: true, default: '' },
