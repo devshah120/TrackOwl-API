@@ -4,6 +4,7 @@ import Notification from '../models/Notification.js';
 import { protect, requirePermission } from '../middleware/auth.js';
 import { auditCreate, auditUpdate, auditDelete, recordAudit } from '../utils/audit.js';
 import { RECEIPT_MODES } from '../models/Invoice.js';
+import { BILL_TO, billingPartyOf } from '../utils/billingParty.js';
 import { summarisePayments, statusFromPayments, SETTLED_WITHIN } from '../utils/lrPayments.js';
 import { streamPdf } from '../utils/pdf.js';
 import { drawLorryReceipt, drawTaxInvoice, drawGoodsDeclaration } from '../utils/documents.js';
@@ -113,6 +114,10 @@ const buildBillingFields = (body) => {
   if (body.consignee && typeof body.consignee === 'object') {
     fields.consignee = partyFields(body.consignee);
   }
+  if (BILL_TO.includes(body.billTo)) fields.billTo = body.billTo;
+  if (body.billingParty && typeof body.billingParty === 'object') {
+    fields.billingParty = partyFields(body.billingParty);
+  }
   if (body.goods && typeof body.goods === 'object') {
     fields.goods = {
       description: str(body.goods.description),
@@ -185,6 +190,7 @@ const notifyPaid = (req, lr) =>
 router.post('/', protect, requirePermission('billing', 'create'), async (req, res) => {
   try {
     const fields = buildBillingFields(req.body || {});
+    if (fields.billTo) fields.partyName = billingPartyOf(fields).name;
     if (!fields.truck || !fields.partyName || !fields.date || !Number.isFinite(fields.amount)) {
       return res.status(400).json({ success: false, error: 'Truck, party name, date, and amount are required' });
     }
@@ -231,6 +237,10 @@ router.put('/:id', protect, requirePermission('billing', 'update'), async (req, 
     // check and the "before" side of the audit diff.
     const before = await BillingTrip.findOne({ _id: req.params.id, ...ownedBy(req) });
     if (!before) return res.status(404).json({ success: false, error: 'Billing trip not found' });
+
+    // Renaming the party that pays, or changing which one does, renames `partyName`.
+    const edited = { ...before.toObject(), ...fields };
+    if (edited.billTo) fields.partyName = billingPartyOf(edited).name;
 
     // Recorded payments outrank the status picked on the form, and a changed
     // freight can settle or reopen the LR.

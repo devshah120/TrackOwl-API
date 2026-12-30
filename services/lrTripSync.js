@@ -10,6 +10,7 @@ import { createWithTripNumber } from './tripNumber.js';
 import { validateVehicleAssignment, validateDriverAssignment } from './tripAssignment.js';
 import { buildChecklist, cleanStop } from '../utils/tripOrderFields.js';
 import { CARGO_UNITS, TERMINAL_STATUSES, TRIP_STATUS_LABELS } from '../utils/tripOrders.js';
+import { billingPartyOf } from '../utils/billingParty.js';
 import { auditCreate, auditUpdate, recordAudit } from '../utils/audit.js';
 
 // Raises the operational trip (TripOrder) behind a new LR, and keeps it in step
@@ -92,7 +93,7 @@ export const projectLr = (lr) => ({
   tripDate: iso(lr.date),
   schedule: { pickup: iso(lr.loadingDate), delivery: iso(lr.deliveryDate) },
   references: { lr: str(lr.lr), invoice: str(lr.invoiceNo), po: str(lr.references?.buyerOrderNo) },
-  party: { name: str(lr.partyName), gst: str(lr.consignee?.gst).toUpperCase() },
+  party: { name: str(lr.partyName), gst: billingPartyOf(lr).gst.toUpperCase() },
   route: {
     pickup: asLocation(lr.originPlace, lr.fromLocation, lr.consignor),
     destination: asLocation(lr.destinationPlace, lr.toLocation, lr.consignee),

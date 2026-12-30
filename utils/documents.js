@@ -1,20 +1,21 @@
 ﻿import { box, tickBox, companyHeader, signatureMark, INR, fmtDate, amountInWords } from './pdf.js';
+import { billToOf, billingPartyOf } from './billingParty.js';
 
 // A4 at 72dpi is 595x842pt. An 18pt margin leaves a printable width of 559,
 // close to the proportions of the pre-printed LR book.
 const M = 18;
 const W = 595 - M * 2;
 
-// "40 Boxes" â€” the packaging count.
+// "40 Boxes" — the packaging count.
 const qtyOf = (trip) =>
   trip.goods?.quantity ? `${trip.goods.quantity} ${trip.goods.unit || ''}`.trim() : '';
 
-// "1250 Kg" â€” a mass, which carries its own unit rather than the packaging one.
+// "1250 Kg" — a mass, which carries its own unit rather than the packaging one.
 const weightOf = (trip) =>
   trip.goods?.weight ? `${trip.goods.weight} ${trip.goods.weightUnit || 'Kg'}`.trim() : '';
 
 // ---------------------------------------------------------------------------
-// Lorry Receipt â€” laid out to match the consignment note the office already
+// Lorry Receipt — laid out to match the consignment note the office already
 // uses: header, truck/from/consignee band, consignor band, then the goods
 // table with the GST block on the left and the freight totals column on the
 // right, and the copy-colour legend beneath.
@@ -69,17 +70,18 @@ export const drawLorryReceipt = (doc, trip, user) => {
   const colHead = (cx, cw, text) => {
     doc.lineWidth(0.7).rect(cx, y, cw, headH).stroke();
     doc.font('Helvetica-Bold').fontSize(6).fillColor('#000')
-      .text(text, cx + 2, y + 5, { width: cw - 4, align: 'center', lineGap: 1 });
+      .text(text, cx + 2, y + 5, { width: cw - 4, height: headH - 5, ellipsis: true, align: 'center', lineGap: 1 });
   };
   colHead(M + leftW, artW, 'No. of\nArticles');
   colHead(M + leftW + artW, descW, "DESCRIPTION OF GOODS\n(as per consignor's intimation)");
-  colHead(M + leftW + artW + descW, freightW, 'FREIGHT TO BE PAID\nBY CONSIGNEE');
+  const payer = billToOf(trip) === 'Other' ? billingPartyOf(trip).name : billToOf(trip);
+  colHead(M + leftW + artW + descW, freightW, `FREIGHT TO BE PAID\nBY ${payer.toUpperCase()}`);
 
   // Left GST block spans the header + body height.
   const gstBlockH = headH + bodyH;
   doc.lineWidth(0.7).rect(M, y, leftW, gstBlockH).stroke();
   doc.font('Helvetica-Bold').fontSize(8).text('GSTIN', M + 6, y + 6, { width: leftW - 12 });
-  doc.font('Helvetica').fontSize(8).text(user.gstNumber || 'â€”', M + 6, y + 16, { width: leftW - 12 });
+  doc.font('Helvetica').fontSize(8).text(user.gstNumber || '—', M + 6, y + 16, { width: leftW - 12 });
 
   doc.font('Helvetica').fontSize(7).text('GST TAX PAYABLE BY', M + 6, y + 34, { width: leftW - 12 });
   ['Consignor', 'Consignee', 'Transporter'].forEach((who, i) => {
@@ -175,7 +177,7 @@ export const drawLorryReceipt = (doc, trip, user) => {
   doc.font('Helvetica').fontSize(6.5).text(
     '(1) Issued subject to terms & conditions printed overleaf.  (2) Carriers are not responsible for leakage, ' +
     'breakage & damage.  (3) The company is not responsible for loss due to any natural calamities.  ' +
-    'AT OWNER\'S RISK â€” DOOR DELIVERY.',
+    'AT OWNER\'S RISK — DOOR DELIVERY.',
     M + 5, y + 6, { width: W - 10 }
   );
   y += termsH;
@@ -185,7 +187,7 @@ export const drawLorryReceipt = (doc, trip, user) => {
 };
 
 // ---------------------------------------------------------------------------
-// Tax Invoice â€” a GST-style freight bill for the same trip.
+// Tax Invoice — a GST-style freight bill for the same trip.
 // ---------------------------------------------------------------------------
 export const drawTaxInvoice = (doc, trip, user) => {
   const outerTop = M;
@@ -237,18 +239,21 @@ export const drawTaxInvoice = (doc, trip, user) => {
   doc.font('Helvetica').fontSize(7.5)
     .text(sellerLines.join('\n'), M + 5, doc.y + 2, { width: leftW - 10 });
 
+  const buyer = billingPartyOf(trip);
   const buyerY = y + sellerH;
   const buyerH = rightBottom - buyerY;
   doc.lineWidth(0.7).rect(M, buyerY, leftW, buyerH).stroke();
   doc.font('Helvetica').fontSize(6).fillColor('#333')
-    .text('BUYER', M + 5, buyerY + 4, { width: leftW - 10 });
+    .text('BUYER (BILL TO)', M + 5, buyerY + 4, { width: leftW - 10 });
   doc.fillColor('#000').font('Helvetica-Bold').fontSize(9.5)
-    .text(trip.consignee?.name || trip.partyName || '', M + 5, buyerY + 13, { width: leftW - 10 });
+    .text(buyer.name, M + 5, buyerY + 13, { width: leftW - 10 });
   const buyerLines = [
-    trip.consignee?.address,
-    trip.consignee?.gst && `GSTIN            : ${trip.consignee.gst}`,
-    trip.consignee?.contact && `Contact         : ${trip.consignee.contact}`,
-    trip.fromLocation && `Place of supply : ${trip.fromLocation}`
+    buyer.address,
+    buyer.gst && `GSTIN            : ${buyer.gst}`,
+    buyer.contact && `Contact         : ${buyer.contact}`,
+    trip.fromLocation && `Place of supply : ${trip.fromLocation}`,
+    // Whoever received the goods, when they are not the one paying.
+    billToOf(trip) !== 'Consignee' && trip.consignee?.name && `Consignee       : ${trip.consignee.name}`
   ].filter(Boolean);
   doc.font('Helvetica').fontSize(7.5)
     .text(buyerLines.join('\n'), M + 5, doc.y + 2, { width: leftW - 10 });
@@ -443,7 +448,7 @@ export const drawTaxInvoice = (doc, trip, user) => {
 };
 
 // ---------------------------------------------------------------------------
-// Goods Declaration â€” the consignor's statement of what is being carried.
+// Goods Declaration — the consignor's statement of what is being carried.
 // ---------------------------------------------------------------------------
 export const drawGoodsDeclaration = (doc, trip, user) => {
   const outerTop = M;
@@ -492,7 +497,7 @@ export const drawGoodsDeclaration = (doc, trip, user) => {
   y += rowH + 6;
 
   box(doc, M, y, half, rowH + 6, 'Driver',
-    [trip.driver?.name, trip.driver?.mobile].filter(Boolean).join(' â€” '));
+    [trip.driver?.name, trip.driver?.mobile].filter(Boolean).join(' — '));
   box(doc, M + half, y, W - half, rowH + 6, 'Driver Licence No.', trip.driver?.licenseNumber);
   y += rowH + 6;
 

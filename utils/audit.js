@@ -142,6 +142,8 @@ const FIELD_LABELS = {
 
   // Billing
   partyName: 'Party Name',
+  billTo: 'Bill To',
+  billingParty: 'Billing Party',
   lr: 'LR Number',
   bill: 'Bill Number',
   from: 'From',

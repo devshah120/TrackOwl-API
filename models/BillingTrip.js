@@ -1,5 +1,6 @@
 import mongoose from 'mongoose';
 import { RECEIPT_MODES } from './Invoice.js';
+import { BILL_TO } from '../utils/billingParty.js';
 
 // One payment received against the LR. Kept apart from `amount`, which is the
 // freight charged and must not change when money comes in.
@@ -94,7 +95,7 @@ const billingTripSchema = new mongoose.Schema({
   },
 
   // Consignor = supplier (sends the goods), consignee = buyer (receives them).
-  // partyName above stays the consignee for the trips table's "Party" column.
+  // partyName above is whichever of them pays (utils/billingParty.js).
   consignor: {
     type: {
       name: { type: String, trim: true, default: '' },
@@ -113,6 +114,20 @@ const billingTripSchema = new mongoose.Schema({
       contact: { type: String, trim: true, default: '' }
     },
     default: () => ({}),
+    _id: false
+  },
+
+  // Who pays: one of the two above, or a third company described here.
+  // Missing on LRs from before it existed; read it through billToOf().
+  billTo: { type: String, enum: BILL_TO },
+  billingParty: {
+    type: {
+      name: { type: String, trim: true, default: '' },
+      gst: { type: String, trim: true, default: '' },
+      address: { type: String, trim: true, default: '' },
+      contact: { type: String, trim: true, default: '' }
+    },
+    default: undefined,
     _id: false
   },
 
