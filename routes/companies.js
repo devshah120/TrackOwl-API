@@ -41,7 +41,7 @@ const readContacts = (value) => {
     .filter((c) => c.name || c.phone || c.email);
 };
 
-const LR_TEXT_FIELDS = ['lrTagline', 'lrJurisdiction', 'lrTransporterId', 'lrHsnCode', 'lrTerms'];
+const LR_TEXT_FIELDS = ['lrTagline', 'lrJurisdiction', 'lrTerms'];
 
 // Builds a Company-shaped update from the request body, including only fields
 // that were actually sent so a partial save never blanks the rest.

@@ -159,11 +159,9 @@ const drawBoxed = (doc, trip, user, copy, y0) => {
   y += 51;
 
   // Registration numbers.
-  cellAt(x0, y, x0 + 110, 20, user.panNumber && `PAN NO. ${user.panNumber}`, { fill: grey, single: true });
-  cellAt(x0 + 110, y, x0 + 270, 20, f.settings.transporterId && `Transporter Id : ${f.settings.transporterId}`,
-    { fill: grey, align: 'center', single: true });
-  cellAt(x0 + 270, y, toX, 20, user.gstNumber && `GSTIN: ${user.gstNumber}`,
-    { fill: grey, align: 'center', single: true });
+  const regMid = (x0 + toX) / 2;
+  cellAt(x0, y, regMid, 20, user.panNumber && `PAN NO. ${user.panNumber}`, { fill: grey, align: 'center', single: true });
+  cellAt(regMid, y, toX, 20, user.gstNumber && `GSTIN: ${user.gstNumber}`, { fill: grey, align: 'center', single: true });
   cellAt(toX, y, right, 20, `Date:  ${fmtDate(trip.date)}`, { size: 8, single: true });
   y += 20;
 
@@ -286,8 +284,6 @@ const drawRuled = (doc, trip, user, copy) => {
 
   put(doc, user.panNumber && `PAN NO : ${user.panNumber}`, x, 20, 160, 12, { font: bold, size: 7.5, single: true });
   put(doc, user.gstNumber && `GST NO : ${user.gstNumber}`, x, 33, 160, 12, { font: bold, size: 7.5, single: true });
-  put(doc, f.settings.hsnCode && `HSN CODE-${f.settings.hsnCode}`, right - 160, 20, 160, 12,
-    { font: bold, size: 7.5, align: 'right', single: true });
   if (f.settings.jurisdiction) {
     put(doc, `Subject to ${f.settings.jurisdiction} Jurisdiction`, x + 165, 20, w - 330, 12,
       { font: bold, size: 7.5, align: 'center', single: true });

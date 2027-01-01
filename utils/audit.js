@@ -168,8 +168,6 @@ const FIELD_LABELS = {
   lrShowFreight: 'Freight Shown on LR',
   lrTagline: 'LR Tagline',
   lrJurisdiction: 'LR Jurisdiction',
-  lrTransporterId: 'Transporter ID',
-  lrHsnCode: 'HSN / SAC Code',
   lrTerms: 'LR Terms',
 
   // User / profile

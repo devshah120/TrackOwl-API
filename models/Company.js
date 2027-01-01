@@ -116,8 +116,6 @@ const companySchema = new mongoose.Schema({
   // Printed only where the chosen format has a place for them.
   lrTagline: { type: String, trim: true, default: '', maxlength: 100 },
   lrJurisdiction: { type: String, trim: true, default: '', maxlength: 40 },
-  lrTransporterId: { type: String, trim: true, default: '', maxlength: 30 },
-  lrHsnCode: { type: String, trim: true, default: '', maxlength: 15 },
   // Replaces the format's own terms when set.
   lrTerms: { type: String, trim: true, default: '', maxlength: MAX_LR_TERMS },
 

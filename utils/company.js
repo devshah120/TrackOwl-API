@@ -46,8 +46,6 @@ export const documentProfile = (user, company) => {
       showFreight: company.lrShowFreight,
       tagline: company.lrTagline,
       jurisdiction: company.lrJurisdiction,
-      transporterId: company.lrTransporterId,
-      hsnCode: company.lrHsnCode,
       terms: company.lrTerms
     },
     timezone: company.timezone || 'Asia/Kolkata'
