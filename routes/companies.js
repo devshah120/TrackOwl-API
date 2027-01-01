@@ -3,6 +3,7 @@ import Company from '../models/Company.js';
 import { protect, requirePermission } from '../middleware/auth.js';
 import { auditCreate, auditUpdate, auditDelete } from '../utils/audit.js';
 import { parseImageDataUrl } from '../utils/images.js';
+import { LR_FORMATS, MAX_LR_COPIES } from '../utils/lrFormats.js';
 
 const router = express.Router();
 
@@ -39,6 +40,8 @@ const readContacts = (value) => {
     // drop them rather than failing the whole save on a required-name error.
     .filter((c) => c.name || c.phone || c.email);
 };
+
+const LR_TEXT_FIELDS = ['lrTagline', 'lrJurisdiction', 'lrTransporterId', 'lrHsnCode', 'lrTerms'];
 
 // Builds a Company-shaped update from the request body, including only fields
 // that were actually sent so a partial save never blanks the rest.
@@ -80,6 +83,21 @@ const buildCompanyFields = (body) => {
     }
     fields.status = status;
   }
+
+  if (body.lrFormat !== undefined) {
+    if (!LR_FORMATS.includes(body.lrFormat)) return { error: 'Unknown LR format' };
+    fields.lrFormat = body.lrFormat;
+  }
+  if (body.lrCopies !== undefined) {
+    if (!Array.isArray(body.lrCopies) || body.lrCopies.length > MAX_LR_COPIES) {
+      return { error: `An LR can have at most ${MAX_LR_COPIES} copies` };
+    }
+    fields.lrCopies = body.lrCopies.map((label) => String(label ?? '').trim());
+  }
+  if (body.lrShowFreight !== undefined) fields.lrShowFreight = Boolean(body.lrShowFreight);
+  LR_TEXT_FIELDS.forEach((key) => {
+    if (body[key] !== undefined) fields[key] = String(body[key] ?? '').trim();
+  });
 
   if (body.logo !== undefined) {
     if (body.logo === null || body.logo?.dataUrl === '') {

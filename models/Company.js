@@ -1,4 +1,5 @@
 import mongoose from 'mongoose';
+import { LR_FORMATS, MAX_LR_TERMS } from '../utils/lrFormats.js';
 
 // A point of contact at the company — accounts, operations, the person whose
 // number goes on an LR. Kept as a subdocument list rather than its own
@@ -104,6 +105,21 @@ const companySchema = new mongoose.Schema({
     default: () => ({}),
     _id: false
   },
+
+  // How this company's Lorry Receipts print (Settings → LR Format).
+  lrFormat: { type: String, enum: LR_FORMATS, default: 'standard' },
+  // One copy is printed per entry, headed with its text ("ORIGINAL - CONSIGNOR
+  // COPY"). Empty means a single unlabelled copy.
+  lrCopies: { type: [{ type: String, trim: true, maxlength: 60 }], default: [] },
+  // Off prints "TBB" (to be billed) in place of every amount.
+  lrShowFreight: { type: Boolean, default: true },
+  // Printed only where the chosen format has a place for them.
+  lrTagline: { type: String, trim: true, default: '', maxlength: 100 },
+  lrJurisdiction: { type: String, trim: true, default: '', maxlength: 40 },
+  lrTransporterId: { type: String, trim: true, default: '', maxlength: 30 },
+  lrHsnCode: { type: String, trim: true, default: '', maxlength: 15 },
+  // Replaces the format's own terms when set.
+  lrTerms: { type: String, trim: true, default: '', maxlength: MAX_LR_TERMS },
 
   // IANA zone name. Trip timestamps are stored in UTC; this is what they are
   // rendered in on documents and reports.

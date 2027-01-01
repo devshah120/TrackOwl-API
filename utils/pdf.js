@@ -171,8 +171,10 @@ export const companyHeader = (doc, user, x, y, w, { title = '', subjectTo = '' }
 };
 
 // Streams a document to the HTTP response as an inline-named PDF download.
-export const streamPdf = (res, filename, draw) => {
-  const doc = new PDFDocument({ size: 'A4', margin: 0 });
+// `options` goes to PDFKit: a drawer that adds its own pages passes
+// `autoFirstPage: false`.
+export const streamPdf = (res, filename, draw, options = {}) => {
+  const doc = new PDFDocument({ size: 'A4', margin: 0, ...options });
 
   res.setHeader('Content-Type', 'application/pdf');
   res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);

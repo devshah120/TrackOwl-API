@@ -7,11 +7,11 @@ const M = 18;
 const W = 595 - M * 2;
 
 // "40 Boxes" — the packaging count.
-const qtyOf = (trip) =>
+export const qtyOf = (trip) =>
   trip.goods?.quantity ? `${trip.goods.quantity} ${trip.goods.unit || ''}`.trim() : '';
 
 // "1250 Kg" — a mass, which carries its own unit rather than the packaging one.
-const weightOf = (trip) =>
+export const weightOf = (trip) =>
   trip.goods?.weight ? `${trip.goods.weight} ${trip.goods.weightUnit || 'Kg'}`.trim() : '';
 
 // ---------------------------------------------------------------------------
@@ -23,9 +23,12 @@ const weightOf = (trip) =>
 export const drawLorryReceipt = (doc, trip, user) => {
   const outerTop = M;
   let y = M + 6;
+  const { jurisdiction, terms, showFreight } = user.lr || {};
+  const money = (n) => (showFreight === false ? 'TBB' : INR(n));
 
+  // Above the frame, clear of the LR number box and the copy label.
   doc.font('Helvetica').fontSize(7)
-    .text('Subject to jurisdiction', M, y, { width: W - 6, align: 'right' });
+    .text(`Subject to ${jurisdiction ? `${jurisdiction} ` : ''}jurisdiction`, M, M - 10, { width: W });
 
   y = companyHeader(doc, user, M, y, W, { title: 'Lorry Receipt (LR)' });
 
@@ -113,7 +116,7 @@ export const drawLorryReceipt = (doc, trip, user) => {
     doc.font('Helvetica').fontSize(7).text(label, fx + 4, ry + 5, { width: freightW - 8 });
     if (val) {
       doc.font('Helvetica').fontSize(9)
-        .text(INR(val), fx + 4, ry + 14, { width: freightW - 8, align: 'right' });
+        .text(money(val), fx + 4, ry + 14, { width: freightW - 8, align: 'right' });
     }
   });
 
@@ -122,7 +125,7 @@ export const drawLorryReceipt = (doc, trip, user) => {
   doc.lineWidth(0.7).rect(fx, totalY, freightW, totalH).stroke();
   doc.font('Helvetica-Bold').fontSize(8).text('TOTAL', fx + 4, totalY + 4, { width: freightW - 8 });
   doc.font('Helvetica-Bold').fontSize(10)
-    .text(INR(Number(trip.amount || 0) + Number(trip.lrCharges || 0)), fx + 4, totalY + 15,
+    .text(money(Number(trip.amount || 0) + Number(trip.lrCharges || 0)), fx + 4, totalY + 15,
       { width: freightW - 8, align: 'right' });
 
   y += gstBlockH;
@@ -172,14 +175,14 @@ export const drawLorryReceipt = (doc, trip, user) => {
   y += legendH;
 
   // --- Terms footer ------------------------------------------------------
-  const termsH = 34;
-  doc.lineWidth(0.7).rect(M, y, W, termsH).stroke();
-  doc.font('Helvetica').fontSize(6.5).text(
+  const termsText = terms ||
     '(1) Issued subject to terms & conditions printed overleaf.  (2) Carriers are not responsible for leakage, ' +
     'breakage & damage.  (3) The company is not responsible for loss due to any natural calamities.  ' +
-    'AT OWNER\'S RISK — DOOR DELIVERY.',
-    M + 5, y + 6, { width: W - 10 }
-  );
+    'AT OWNER\'S RISK — DOOR DELIVERY.';
+  doc.font('Helvetica').fontSize(6.5);
+  const termsH = Math.max(34, doc.heightOfString(termsText, { width: W - 10 }) + 12);
+  doc.lineWidth(0.7).rect(M, y, W, termsH).stroke();
+  doc.text(termsText, M + 5, y + 6, { width: W - 10 });
   y += termsH;
 
   // Outer frame last, so it sits cleanly over the internal rules.

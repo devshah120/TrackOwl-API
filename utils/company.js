@@ -35,6 +35,21 @@ export const documentProfile = (user, company) => {
     mobile: primary?.phone || plain.mobile,
     email: primary?.email || plain.email,
     logo: company.logo?.dataUrl || '',
+    // The primary contact's number, then the next contact that has one.
+    phones: [primary, ...(company.contacts || []).filter((c) => c !== primary)]
+      .map((c) => c?.phone)
+      .filter(Boolean)
+      .slice(0, 2),
+    lr: {
+      format: company.lrFormat,
+      copies: company.lrCopies,
+      showFreight: company.lrShowFreight,
+      tagline: company.lrTagline,
+      jurisdiction: company.lrJurisdiction,
+      transporterId: company.lrTransporterId,
+      hsnCode: company.lrHsnCode,
+      terms: company.lrTerms
+    },
     timezone: company.timezone || 'Asia/Kolkata'
   };
 };

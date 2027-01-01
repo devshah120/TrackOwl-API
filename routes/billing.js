@@ -1,13 +1,15 @@
 import express from 'express';
 import BillingTrip from '../models/BillingTrip.js';
 import Notification from '../models/Notification.js';
+import User from '../models/User.js';
 import { protect, requirePermission } from '../middleware/auth.js';
 import { auditCreate, auditUpdate, auditDelete, recordAudit } from '../utils/audit.js';
 import { RECEIPT_MODES } from '../models/Invoice.js';
 import { BILL_TO, billingPartyOf } from '../utils/billingParty.js';
 import { summarisePayments, statusFromPayments, SETTLED_WITHIN } from '../utils/lrPayments.js';
 import { streamPdf } from '../utils/pdf.js';
-import { drawLorryReceipt, drawTaxInvoice, drawGoodsDeclaration } from '../utils/documents.js';
+import { drawTaxInvoice, drawGoodsDeclaration } from '../utils/documents.js';
+import { drawLorryReceipts } from '../utils/lrDocuments.js';
 import { profileForDocuments } from '../utils/company.js';
 import { createTripForLr, updateTripForLr, cancelTripForLr, moveRouteForLr } from '../services/lrTripSync.js';
 
@@ -371,7 +373,7 @@ router.delete('/:id/payments/:paymentId', protect, requirePermission('billing', 
 // documents for a trip. Auth rides in the query string rather than a header
 // because the browser navigates to this URL directly to trigger the download.
 const DOCUMENTS = {
-  lr: { draw: drawLorryReceipt, prefix: 'Lorry-Receipt' },
+  lr: { draw: drawLorryReceipts, prefix: 'Lorry-Receipt', pdf: { autoFirstPage: false } },
   invoice: { draw: drawTaxInvoice, prefix: 'Tax-Invoice' },
   goods: { draw: drawGoodsDeclaration, prefix: 'Goods-Declaration' }
 };
@@ -389,13 +391,15 @@ router.get('/:id/documents/:kind', protect, requirePermission('billing', 'read')
 
     // Company details come from the Company master where one is set up,
     // falling back to the User profile for accounts that have not filled it in.
-    const profile = await profileForDocuments(req.user);
+    // Resolved from the account owner, so a staff seat prints the same document.
+    const accountOwner = (await User.findById(req.accountId)) || req.user;
+    const profile = await profileForDocuments(accountOwner);
 
     // Slashes in an LR number would break the Content-Disposition filename.
     const ref = String(trip.lr || trip.bill || trip._id).replace(/[^\w.-]+/g, '-');
     streamPdf(res, `${document.prefix}-${ref}.pdf`, (doc) => {
       document.draw(doc, trip.toObject(), profile);
-    });
+    }, document.pdf);
   } catch (error) {
     console.error('[billing] document render failed:', error.message);
     // A failure mid-stream cannot be turned into JSON — headers are already out.
