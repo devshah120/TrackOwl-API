@@ -108,15 +108,15 @@ const fieldsOf = (trip, user) => {
 };
 
 // ---------------------------------------------------------------------------
-// Boxed — grey headed goods consignment note, filling the top half of the page.
+// Boxed — grey headed goods consignment note, half a page tall, so two copies
+// share one A4 sheet.
 // ---------------------------------------------------------------------------
 const BOXED_W = 547;
 const BOXED_H = 378;
 
-const drawBoxed = (doc, trip, user, copy) => {
+const drawBoxed = (doc, trip, user, copy, y0) => {
   const f = fieldsOf(trip, user);
   const x0 = (A4.w - BOXED_W) / 2;
-  const y0 = x0;
   const grey = '#d6d6d6';
   const bold = 'Helvetica-Bold';
 
@@ -615,20 +615,27 @@ const drawLandscape = (doc, trip, user, copy) => {
 
 // ---------------------------------------------------------------------------
 
-// Draws each copy on a page of its own, adding the pages itself: the document must be created with
+// Draws every copy, adding its own pages: the document must be created with
 // `autoFirstPage: false`.
 export const drawLorryReceipts = (doc, trip, user) => {
   const { format, copies } = user.lr || {};
   const labels = copies?.length ? copies : [''];
   const page = { size: 'A4', margin: 0 };
 
+  if (format === 'boxed') {
+    const gap = 26;
+    const top = (A4.h - BOXED_H * 2 - gap) / 2;
+    labels.forEach((label, i) => {
+      if (i % 2 === 0) doc.addPage(page);
+      drawBoxed(doc, trip, user, label, top + (i % 2) * (BOXED_H + gap));
+    });
+    return;
+  }
+
   labels.forEach((label) => {
     if (format === 'landscape') {
       doc.addPage({ ...page, layout: 'landscape' });
       drawLandscape(doc, trip, user, label);
-    } else if (format === 'boxed') {
-      doc.addPage(page);
-      drawBoxed(doc, trip, user, label);
     } else if (format === 'ruled') {
       doc.addPage(page);
       drawRuled(doc, trip, user, label);
